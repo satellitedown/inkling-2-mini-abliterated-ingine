@@ -122,7 +122,10 @@ INGINE_CTX=131072
 Use the OpenAI-compatible API at **`http://127.0.0.1:8003/v1`**, model **`inkling-2-mini-abliterated`**
 (`inkling-2-mini` when serving without the ablation). No API key is required, and **there is no
 authentication**: keep the server on loopback. Requests run one at a time; up to 4 more wait in a queue and
-further ones get HTTP 503. `GET /health` and `GET /v1/models` report the state.
+further ones get HTTP 503. `GET /health` and `GET /v1/models` report the state. `GET /metrics` serves counters in
+the Prometheus text format (`ingine_` prefix, NInfer's names): requests by outcome, prompt, cached, prefilled and
+generated tokens (prefilled and generated move while a request runs), prefill and decode time, time to first
+token, DSpark rounds, drafts and accepted drafts, image tokens.
 
 A follow-up request only reads what is new in its conversation. Conversations that take turns (subagents, a
 second client) are kept warm in spare GPU memory, by default up to 3 GiB and never the last 4 GiB that are free

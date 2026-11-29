@@ -331,6 +331,38 @@ void test_models_and_health() {
   CHECK(request(s->port(), "POST", "/v1/completions", "{}").status == 404);
 }
 
+// The value of an unlabelled (or exactly labelled) series in a /metrics body; -1 when absent.
+double metric(const std::string& body, const std::string& series) {
+  const std::string key = "\n" + series + " ";
+  const size_t at = ("\n" + body).find(key);
+  return at == std::string::npos ? -1 : std::stod(body.substr(at + key.size() - 1));
+}
+
+void test_metrics() {
+  auto s = serve();
+  Response r0 = request(s->port(), "GET", "/metrics");
+  CHECK(r0.status == 200 && header(r0.headers, "Content-Type").starts_with("text/plain"));
+  CHECK(r0.body.find("ingine_model_info{model_name=\"inkling-test\",speculative_backend=\"none\"} 1\n") !=
+        std::string::npos);
+  CHECK(metric(r0.body, "ingine_max_context_tokens") == (1 << 20));
+  CHECK(metric(r0.body, "ingine_requests_total{outcome=\"completed\"}") == 0);
+  CHECK(metric(r0.body, "ingine_generation_tokens_total") == 0);
+  CHECK(metric(r0.body, "ingine_spec_decode_draft_window") == 0);
+  Chat a = chat(s->port(), Json::object());
+  Chat b = chat(s->port(), {{"stream", true}});
+  CHECK(a.status == 200 && b.status == 200);
+  const std::string m = request(s->port(), "GET", "/metrics").body;
+  const double prompt = double(render(MSGS).ids.size());
+  CHECK(metric(m, "ingine_requests_total{outcome=\"completed\"}") == 2);
+  CHECK(metric(m, "ingine_requests_total{outcome=\"failed\"}") == 0);
+  CHECK(metric(m, "ingine_requests_running") == 0 && metric(m, "ingine_requests_waiting") == 0);
+  CHECK(metric(m, "ingine_prompt_tokens_total") == 2 * prompt);
+  CHECK(metric(m, "ingine_prefill_tokens_total") + metric(m, "ingine_prompt_tokens_cached_total") == 2 * prompt);
+  CHECK(metric(m, "ingine_generation_tokens_total") == 2 * double(encoded_len(THINK_TEXT)));
+  CHECK(metric(m, "ingine_time_to_first_token_seconds_count") == 2);
+  CHECK(metric(m, "ingine_time_to_first_token_seconds_sum") >= 0);
+}
+
 void test_non_streaming() {
   auto s = serve();
   Chat r = chat(s->port(), {{"model", "whatever"}});
@@ -866,6 +898,7 @@ int main() {
   g_fmt = &fmt;
   const std::vector<std::pair<std::string, std::function<void()>>> tests = {
       {"models_and_health", test_models_and_health},
+      {"metrics", test_metrics},
       {"non_streaming", test_non_streaming},
       {"streaming_matches_non_streaming[False]", [] { test_streaming_matches_non_streaming(false); }},
       {"streaming_matches_non_streaming[True]", [] { test_streaming_matches_non_streaming(true); }},

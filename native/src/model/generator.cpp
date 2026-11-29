@@ -20,6 +20,7 @@
 #include <chrono>
 #include <cstdio>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <random>
 #include <stdexcept>
@@ -54,6 +55,10 @@ class EngineGenerator final : public Generator {
   int max_model_len() const override { return options_.max_ctx; }
 
   bool supports_images() const override { return vision_ != nullptr; }
+  int spec_draft_window() const override {
+    const auto widths = rt_.verify_widths();
+    return drafter_ && !widths.empty() ? *std::max_element(widths.begin(), widths.end()) - 1 : 0;
+  }
 
  private:
   EngineGenerator(const RuntimeOptions& options, std::unique_ptr<Runtime> runtime)
@@ -293,6 +298,7 @@ class EngineGenerator final : public Generator {
       stats.reuse = Reuse::None;
     }
     st.length = int(start);  // decode steps advance the state without its host-side length
+    if (on_prefill_start) on_prefill_start(int(start), int(n));
     const std::size_t chunk = std::size_t(options_.prefill_chunk);
     struct Encoded {
       const PromptImage* image;
@@ -334,6 +340,21 @@ class EngineGenerator final : public Generator {
       if (drafter_) taps = rm(taps_.p, DType::BF16, {T, NUM_TAPS, HIDDEN});
       prefiller_.run(st, static_cast<const std::int32_t*>(chunk_tokens_.p), T, int(s), static_cast<float*>(logits_.p),
                      drafter_ ? &taps : nullptr, rows);
+      if (on_prefill_chunk) {  // count the chunk once the GPU has run it, without waiting for it here
+        struct Done {
+          const std::function<void(int)>* f;
+          int tokens;
+        };
+        auto done = std::make_unique<Done>(Done{&on_prefill_chunk, T});
+        CUDA_CHECK(cudaLaunchHostFunc(
+            stream,
+            [](void* p) {
+              const std::unique_ptr<Done> d(static_cast<Done*>(p));
+              (*d->f)(d->tokens);
+            },
+            done.get()));
+        done.release();
+      }
       if (drafter_) {
         drafter_->note_tokens(ids.subspan(s, std::size_t(T)));  // the prompt's tokens join the drafter's shortlist
         drafter_->commit(taps, int(s));
