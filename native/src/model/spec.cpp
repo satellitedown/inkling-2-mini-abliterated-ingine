@@ -132,7 +132,7 @@ void SpecLoop::generate(std::int32_t token, int max_new_tokens, const Sampling& 
   prepare_accept(sampling);
   if (sampling.temperature > 0.f) drafter_.set_seed(splitmix64(rng.seed ^ splitmix64(rng.counter++)));
 
-  int emitted = 0, rounds = 0, accepted = 0;
+  int emitted = 0, rounds = 0, accepted = 0, drafted = 0;
   std::vector<std::int32_t> out{token};
   // the last verify call (none before the first round): its position, width and accepted drafts
   int round_P = -1, round_m = 0, round_acc = 0;
@@ -219,6 +219,7 @@ void SpecLoop::generate(std::int32_t token, int max_new_tokens, const Sampling& 
     P += commit;
     ++rounds;
     accepted += acc;
+    drafted += r.m - 1;
     out.assign(r.drafts, r.drafts + acc);
     out.push_back(r.next);
   }
@@ -234,6 +235,7 @@ void SpecLoop::generate(std::int32_t token, int max_new_tokens, const Sampling& 
   }
   stats.spec_rounds = rounds;
   stats.spec_accepted = accepted;
+  stats.spec_drafted = drafted;
 }
 
 }  // namespace ingine::model

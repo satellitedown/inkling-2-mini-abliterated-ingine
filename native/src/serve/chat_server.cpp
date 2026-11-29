@@ -143,6 +143,7 @@ ChatServer::ChatServer(model::Generator& generator, const text::ChatFormat& fmt,
     : fmt_(fmt),
       model_id_(options.model_id.empty() ? generator.model_id() : options.model_id),
       max_model_len_(options.max_model_len ? options.max_model_len : generator.max_model_len()),
+      spec_draft_window_(generator.spec_draft_window()),
       sampling_defaults_(options.sampling),
       image_options_([&] {
         ImageOptions images = options.images;
@@ -169,6 +170,59 @@ void ChatServer::register_routes() {
   server_.Post(R"(.*)", [this](const httplib::Request& req, httplib::Response& res) { handle_post(req, res); });
 }
 
+// Prometheus text exposition. The names follow NInfer's /metrics (ninfer_ -> ingine_) so that dashboards that
+// read one can read the other.
+std::string ChatServer::metrics_text() const {
+  const engine::SchedulerCounters& c = scheduler_.counters();
+  const engine::SchedulerStats st = scheduler_.stats();
+  constexpr auto r = std::memory_order_relaxed;
+  const auto v = [&](const std::atomic<std::uint64_t>& a) { return a.load(r); };
+  const auto secs = [&](const std::atomic<std::uint64_t>& a) { return double(a.load(r)) / 1e6; };
+  std::string label;
+  for (char ch : model_id_) {
+    if (ch == '\\' || ch == '"') label.push_back('\\');
+    if (ch == '\n') { label += "\\n"; continue; }
+    label.push_back(ch);
+  }
+  const std::uint64_t prompt = v(c.prompt_tokens), reused = v(c.reused_tokens);
+  std::string o;
+  const auto gauge = [&](const char* name, const char* help, const std::string& value) {
+    o += fmt::format("# HELP ingine_{0} {1}\n# TYPE ingine_{0} gauge\ningine_{0} {2}\n", name, help, value);
+  };
+  const auto counter = [&](const char* name, const char* help, const std::string& value) {
+    o += fmt::format("# HELP ingine_{0} {1}\n# TYPE ingine_{0} counter\ningine_{0} {2}\n", name, help, value);
+  };
+  o += "# HELP ingine_model_info Served model.\n# TYPE ingine_model_info gauge\n";
+  o += fmt::format("ingine_model_info{{model_name=\"{}\",speculative_backend=\"{}\"}} 1\n", label,
+                   spec_draft_window_ > 0 ? "dspark" : "none");
+  gauge("max_context_tokens", "Context limit (max_model_len).", std::to_string(max_model_len_));
+  gauge("requests_running", "Requests generating now.", std::to_string(st.running ? 1 : 0));
+  gauge("requests_waiting", "Requests waiting behind the running one.", std::to_string(st.waiting));
+  o += "# HELP ingine_requests_total Requests by outcome.\n# TYPE ingine_requests_total counter\n";
+  o += fmt::format("ingine_requests_total{{outcome=\"completed\"}} {}\n", v(c.completed));
+  o += fmt::format("ingine_requests_total{{outcome=\"cancelled\"}} {}\n", v(c.cancelled));
+  o += fmt::format("ingine_requests_total{{outcome=\"failed\"}} {}\n", v(c.failed));
+  o += fmt::format("ingine_requests_total{{outcome=\"rejected\"}} {}\n", v(c.rejected));
+  counter("prompt_tokens_total", "Prompt tokens (counted when the prefill starts).", std::to_string(prompt));
+  counter("prompt_tokens_cached_total", "Prompt tokens taken from the reused prefix.", std::to_string(reused));
+  counter("prefill_tokens_total", "Prompt tokens prefilled (live, per chunk run on the GPU).",
+          std::to_string(v(c.prefilled_tokens)));
+  counter("generation_tokens_total", "Generated tokens (live).", std::to_string(v(c.generation_tokens)));
+  counter("prefill_seconds_total", "Prefill time of ended requests.", fmt::format("{:.6f}", secs(c.prefill_micros)));
+  counter("decode_seconds_total", "Decode time of ended requests.", fmt::format("{:.6f}", secs(c.decode_micros)));
+  o += "# HELP ingine_time_to_first_token_seconds Submit to first token.\n"
+       "# TYPE ingine_time_to_first_token_seconds summary\n";
+  o += fmt::format("ingine_time_to_first_token_seconds_sum {:.6f}\n", secs(c.ttft_micros));
+  o += fmt::format("ingine_time_to_first_token_seconds_count {}\n", v(c.ttft_count));
+  gauge("spec_decode_draft_window", "Drafts a speculative round verifies at most.", std::to_string(spec_draft_window_));
+  counter("spec_decode_rounds_total", "Speculative rounds of ended requests.", std::to_string(v(c.spec_rounds)));
+  counter("spec_decode_draft_tokens_total", "Drafts verified.", std::to_string(v(c.spec_drafted)));
+  counter("spec_decode_accepted_tokens_total", "Drafts accepted.", std::to_string(v(c.spec_accepted)));
+  counter("image_tokens_total", "Image tokens in prompts of ended requests.", std::to_string(v(c.image_tokens)));
+  counter("images_encoded_total", "Images run through the vision tower.", std::to_string(v(c.images_encoded)));
+  return o;
+}
+
 Json ChatServer::model_card() const {
   return Json{{"id", model_id_},
               {"object", "model"},
@@ -188,6 +242,9 @@ void ChatServer::handle_get(const httplib::Request& req, httplib::Response& res)
                    {"waiting", st.waiting},
                    {"running", st.running},
                    {"max_queue", st.max_queue}});
+  } else if (path == "/metrics") {
+    res.status = 200;
+    res.set_content(metrics_text(), "text/plain; version=0.0.4; charset=utf-8");
   } else if (path == "/v1/models") {
     send_json(res, 200, Json{{"object", "list"}, {"data", Json::array({model_card()})}});
   } else if (path == "/v1/models/" + model_id_) {
