@@ -778,6 +778,15 @@ int main() {
   ok &= run(true);
   ok &= run_generator();
   ok &= run_ablation_layouts();
+  {
+    bool threw = false;
+    try {
+      (void)load_weights({}, /*dense_fp8=*/true, nullptr, /*outer_attention_fp8=*/true, /*head_fp8=*/false);
+    } catch (const std::invalid_argument&) {
+      threw = true;
+    }
+    ok &= report(threw, "load_weights rejects dense_fp8 + outer_attention_fp8");
+  }
   std::printf("%s\n", ok ? "ALL PASS" : "SOME FAILED");
   return ok ? 0 : 1;
 }

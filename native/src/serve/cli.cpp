@@ -223,4 +223,11 @@ void ArgParser::fail(const std::string& message) const {
   std::exit(2);
 }
 
+void add_dense_precision_flags(ArgParser& ap, DensePrecisionFlags* out) {
+  ap.flag("--dense-fp8", "FP8 E4M3 dense projections and head (row scales)", &out->dense_fp8);
+  ap.flag("--outer-attention-fp8", "FP8 attention projections outside the three-pass loop", &out->outer_attention_fp8);
+  ap.flag("--fp8-head", "FP8 E4M3 vocabulary head (row scales)", &out->head_fp8);
+  ap.exclusive({"--dense-fp8", "--outer-attention-fp8"}, false);
+}
+
 }  // namespace ingine::serve

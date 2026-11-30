@@ -138,7 +138,8 @@ std::string default_model_dir() {
 int main(int argc, char** argv) {
   std::string model_dir = default_model_dir(), backend = "fast", ablation, effort = "low", forced, forced_trace;
   int max_ctx = 32768, tokens = 512, runs = 3, long_prompt = 0, forced_items = 0, forced_skip = 0, forced_free = -1;
-  bool dense_fp8 = false, kv_fp8 = false, spec = false;
+  bool kv_fp8 = false, spec = false;
+  ingine::serve::DensePrecisionFlags precision;
   double spec_threshold = 0.8, temperature = 0.0;
 
   ingine::serve::ArgParser ap("ingine-bench",
@@ -150,7 +151,7 @@ int main(int argc, char** argv) {
   ap.option("--tokens", "", "", &tokens);
   ap.option("--runs", "", "", &runs);
   ap.option("--effort", "", "", &effort);
-  ap.flag("--dense-fp8", "", &dense_fp8);
+  ingine::serve::add_dense_precision_flags(ap, &precision);
   ap.flag("--kv-fp8", "FP8 full-attention KV caches", &kv_fp8);
   ap.flag("--spec", "DSpark speculative decoding", &spec);
   ap.option("--spec-threshold", "", "verify the leading drafts whose draft probability exceeds this (0 = always all 7)",
@@ -175,7 +176,9 @@ int main(int argc, char** argv) {
     options.model_dir = model_dir;
     options.ablation = ablation;
     options.max_ctx = max_ctx;
-    options.dense_fp8 = dense_fp8;
+    options.dense_fp8 = precision.dense_fp8;
+    options.outer_attention_fp8 = precision.outer_attention_fp8;
+    options.head_fp8 = precision.head_fp8;
     options.kv_fp8 = kv_fp8;
     options.spec = spec;
     options.spec_threshold = float(spec_threshold);

@@ -53,4 +53,13 @@ class ArgParser {
   std::vector<Group> groups_;
 };
 
+// Dense FP8 precision flags shared by ingine-serve and ingine-bench.
+struct DensePrecisionFlags {
+  bool dense_fp8 = false;
+  bool outer_attention_fp8 = false;
+  bool head_fp8 = false;
+};
+
+void add_dense_precision_flags(ArgParser& ap, DensePrecisionFlags* out);
+
 }  // namespace ingine::serve
